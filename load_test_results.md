@@ -2,7 +2,7 @@
 
 ## Setup
 
-Spark 4.1.3 local mode and PostgreSQL 16 ran in the supplied containers. Spark was limited to 2 CPUs and 4 GiB. Each paced generator step lasted 30 seconds and used a distinct seed derived from cohort_1 so event IDs did not repeat between steps. The generator's achieved rate matched its requested rate through the failure point. The normal feed baseline was measured separately: 1,622 events in one minute, about 27 events/s.
+Spark 4.1.3 local mode and PostgreSQL 16 ran in the supplied containers. Spark was limited to 2 CPUs and 4 GiB. Each paced generator step lasted 30 seconds. The generator uses `random.Random(f"kloudkart::{cohort_name}")`; the load cohorts were `cohort_1_load_81`, `cohort_1_load_162`, `cohort_1_load_324`, `cohort_1_load_648`, `cohort_1_load_1296`, and `cohort_1_load_1944`, so event IDs did not repeat between steps. The generator's achieved rate matched its requested rate through the failure point. The normal feed baseline was measured separately: 1,622 events in one minute, about 27 events/s.
 
 ## Results
 
@@ -22,9 +22,9 @@ The normal window came from the generator's file timestamps. Load-step windows r
 
 The generator kept pace through 1,944 events/s. The file-based Spark query did not keep a two-second trigger at the higher steps: it logged falling-behind warnings and folder listings took roughly 3 to 6 seconds after the directory grew beyond one thousand files. The 1,944/s step breached freshness and caused a backlog; processing all 58,354 rows took longer than the 30-second feed duration.
 
-An initial 81/s run was interrupted by a duplicate streaming process using the same checkpoint and did not retain per-batch latency. It remains in the evidence history. The 81/s row above is a repeat with a distinct seed after the durable latency ledger was added.
+An initial 81/s run was interrupted by a duplicate streaming process using the same checkpoint and did not retain per-batch latency. It remains in the evidence history. The 81/s row above is a repeat with a distinct seed after the durable latency ledger was added. The 30-second results are not monotonic: the 81/s run had higher p95 latency than the 162/s run. These are single short runs, and no controlled cause was isolated; do not interpret that difference as a throughput benefit. Repeat both rates on clean, separate landing folders before using them to fit a capacity curve.
 
-The paced rate table was collected before the optional-price preservation patch. The parser change was then checked on a 1,727-row feed; latency under the already-grown 1,754-file directory ranged from 11.772 to 22.343 seconds at about 29 events/s. These results use synthetic cohorts, not production traffic. A single-process polling alternative was benchmarked on the exact five-minute, 8,139-row corpus; it measured 1.493 s p95 and 1.949 s maximum latency at 27 events/s. See docs/evidence/simpler_alternative_benchmark.md. Its capacity at 81/s and 162/s remains unmeasured.
+The paced rate table was collected before the optional-price preservation patch. The parser change was then checked on a 1,727-row feed; latency under the already-grown 1,754-file directory ranged from 11.772 to 22.343 seconds at about 29 events/s. The high-rate steps used a landing directory with over 1,000 files; measured file-listing time of roughly 3–6 seconds is a confound. These results use synthetic cohorts, not production traffic, and are not a clean-directory capacity curve. A single-process polling alternative was benchmarked on the exact five-minute, 8,139-row corpus; it measured 1.493 s p95 and 1.949 s maximum latency at 27 events/s. See docs/evidence/simpler_alternative_benchmark.md. Its capacity at 81/s and 162/s remains unmeasured.
 
 
 ## Extended normal feed and simpler alternative

@@ -11,31 +11,13 @@
 
 ## Procedure
 
-The same file was loaded with Spark's `binaryFile` source and passed to `shopper_activity.process_batch` with the original `batch_id=6` and matching environment (`STREAM_CHECKPOINT_NAME=shopper_activity_drill2`, `LANDING_DIR=/opt/kloudkart/landing/drill2`, `SCOREBOARD_MODE=daily_category`). Command:
+The same file was loaded with Spark's `binaryFile` source and passed to `shopper_activity.process_batch` with the original `batch_id=6` and matching environment (`STREAM_CHECKPOINT_NAME=shopper_activity_drill2`, `LANDING_DIR=/opt/kloudkart/landing/drill2`, `SCOREBOARD_MODE=daily_category`). The reusable harness is retained at `jobs/replay_committed_batch_check.py`. Run it through `spark-submit` so PySpark is available:
 
-`docker compose exec -T -e STREAM_CHECKPOINT_NAME=shopper_activity_drill2 -e LANDING_DIR=/opt/kloudkart/landing/drill2 -e SCOREBOARD_MODE=daily_category spark spark-submit /opt/kloudkart/jobs/replay_committed_batch_check.py`
+`docker compose exec -T -e STREAM_CHECKPOINT_NAME=shopper_activity_drill2 -e LANDING_DIR=/opt/kloudkart/landing/drill2 -e SCOREBOARD_MODE=daily_category spark spark-submit /opt/kloudkart/jobs/replay_committed_batch_check.py --source /opt/kloudkart/landing/drill2/events_000010_20261219T140027.csv --batch-id 6`
 
 Actual output: `batch 8fcfbcf8b17fa5aba51be2f8:6 already committed; skipped`.
 
-A first harness attempt used the container's plain `python3` and stopped before Spark started (`ModuleNotFoundError: No module named 'pyspark'`). It made no database changes. The replay was then run successfully with `spark-submit`. The one-off harness was removed after the test; no checkpoint was modified.
-
-The one-off harness used by that command was:
-
-```python
-import sys
-from pyspark.sql import SparkSession
-sys.path.insert(0, "/opt/kloudkart/jobs")
-import shopper_activity as job
-
-source = "/opt/kloudkart/landing/drill2/events_000010_20261219T140027.csv"
-batch_id = 6
-spark = (SparkSession.builder.appName("replay-committed-batch-check")
-         .config("spark.sql.shuffle.partitions", "2").getOrCreate())
-spark.sparkContext.setLogLevel("ERROR")
-batch_df = spark.read.format("binaryFile").load(source)
-job.process_batch(batch_df, batch_id)
-spark.stop()
-```
+A first harness attempt used the container's plain `python3` and stopped before Spark started (`ModuleNotFoundError: No module named 'pyspark'`). It made no database changes. The replay was then run successfully with `spark-submit`. The retained harness above reproduces the procedure; no checkpoint was modified.
 ## Before and after purchase totals
 
 | Category | Raw purchase events before | Lifetime scoreboard before | Daily scoreboard before | Raw purchase events after | Lifetime scoreboard after | Daily scoreboard after |

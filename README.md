@@ -8,16 +8,20 @@ The Spark Structured Streaming entry point is jobs/shopper_activity.py. It reads
 
 - Copy .env.example to .env, replace both password placeholders with the same locally generated password, and keep .env local and uncommitted.
 - Start PostgreSQL and Spark: docker compose up -d --build
-- Create the normal-feed folder: `New-Item -ItemType Directory -Force .\landing\live`
+- Create the normal-feed folder:
+  - PowerShell: `New-Item -ItemType Directory -Force .\landing\live`
+  - Bash: `mkdir -p ./landing/live`
 - Start the daily query in an attached terminal: `docker compose exec -it -e LANDING_DIR=/opt/kloudkart/landing/live -e STREAM_CHECKPOINT_NAME=shopper_activity_live -e SCOREBOARD_MODE=daily_category spark spark-submit /opt/kloudkart/jobs/shopper_activity.py`
 - Run a unique cohort in another terminal: `python event_generator.py --cohort <unique_cohort_name> --out ./landing/live`
 - Stop the feed and job with Ctrl-C in their attached terminals.
+
+The stream options in the command are configurable: `LANDING_DIR` selects the container-side folder, `STREAM_CHECKPOINT_NAME` selects the checkpoint name under `CHECKPOINT_DIR`, and `SCOREBOARD_MODE` is `category_total` or `daily_category`. Defaults are `/opt/kloudkart/landing`, `shopper_activity_v1`, and `category_total`. `STREAM_SOURCE` defaults to `folder`; Kafka mode uses `STREAM_SOURCE=kafka`, `KAFKA_TOPIC`, and `KAFKA_MAX_OFFSETS_PER_TRIGGER` (default 2,000). Set `ALLOW_INITIAL_REPLAY=1` only when intentionally starting a new folder checkpoint against existing CSV files.
 
 See runbook.md for health checks, alert response and checkpoint recovery.
 
 ## SQL objects
 
-Apply the idempotent definitions in jobs/schema.sql before querying. The streaming job also applies the script at startup. The objects include kloudkart.raw_events, kloudkart.quarantined_events, kloudkart.category_scoreboard, kloudkart.category_scoreboard_daily_v2, kloudkart.ingest_batches, kloudkart.pipeline_health and the category_funnel view. Run jobs/reconcile.sql through psql to check row disposition, raw counts, category counts and quarantine reasons.
+Apply the idempotent definitions in jobs/schema.sql before querying. The streaming job also applies the script at startup. The objects include `kloudkart.raw_events`, `kloudkart.quarantined_events`, `kloudkart.event_id_conflicts`, both category scoreboards, `kloudkart.ingest_batches`, `kloudkart.pipeline_health`, and the `category_funnel` view. Run `jobs/reconcile.sql` through psql; an optional `query_key_prefix` filters batch-ledger checks to one checkpoint query, while scoreboard checks remain global.
 
 ## Deliverables
 
@@ -33,6 +37,16 @@ Apply the idempotent definitions in jobs/schema.sql before querying. The streami
 
 ## Evidence and open acceptance work
 
-The generated corpus reconciles internally, and exact re-upload under new filenames did not increase the scoreboard. The measured 30-second target passed through 1,296 events/s and failed at 1,944 events/s. A self-run Drill 1 rehearsal now has evidence in docs/evidence/drill1_rehearsal.md; the instructor-directed Drill 1 and exact-change Drill 2 remain pending. The self-run cold-start walkthrough passed; see docs/evidence/runbook_cold_test.md. See evidence_status.md for all completed and pending acceptance tests. Finance ledger matching, both instructor-directed drills, a separate-operator runbook handover, and watcher testing at 81/162 events/s remain outstanding. The five-minute normal-feed comparison and simpler watcher benchmark are documented in docs/evidence/simpler_alternative_benchmark.md. The Kafka stretch passed a short local feed and replay check; see docs/evidence/kafka_stretch.md and docs/adrs/ADR-005-kafka-queue-stretch.md.
+The generated corpus reconciles internally, and exact re-upload under new filenames did not increase the scoreboard. The measured 30-second target passed through 1,296 events/s and failed at 1,944 events/s. The Kafka stretch passed a short local feed and replay check; see `docs/evidence/kafka_stretch.md` and `docs/adrs/ADR-005-kafka-queue-stretch.md`.
+
+Completed evidence includes the self-run Drill 1 rehearsal, self-defined daily scoreboard rehearsal, cold-start walkthrough, and five-minute Spark-versus-watcher normal-feed benchmark. See `evidence_status.md` for details.
+
+Still open:
+
+- Instructor-directed Drill 1 and the instructor's exact Drill 2 aggregation change.
+- Cold runbook handover by another operator.
+- Watcher measurements at 81 and 162 events/second.
+- Finance ledger comparison if Finance supplies its ledger and accounting definitions.
+- Extended soak and broker failure testing for Kafka; the current stretch is a short local functional check.
 
 

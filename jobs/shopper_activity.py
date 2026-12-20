@@ -7,13 +7,11 @@ import hashlib
 import io
 import os
 import smtplib
-import socket
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
 
 import psycopg
-from psycopg.types.json import Json
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import coalesce, col, concat, element_at, length, lit, map_from_entries
 from pyspark.sql.types import StructType, StructField, StringType, LongType, TimestampType, BinaryType
@@ -27,10 +25,15 @@ SCOREBOARD_MODE = os.environ.get("SCOREBOARD_MODE", "category_total")
 STREAM_SOURCE = os.environ.get("STREAM_SOURCE", "folder").lower()
 KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "redpanda:9092")
 KAFKA_TOPIC = os.environ.get("KAFKA_TOPIC", "shopper-events")
+KAFKA_MAX_OFFSETS_PER_TRIGGER = int(
+    os.environ.get("KAFKA_MAX_OFFSETS_PER_TRIGGER", "2000")
+)
 if STREAM_SOURCE not in {"folder", "kafka"}:
     raise ValueError(f"unsupported STREAM_SOURCE: {STREAM_SOURCE}")
 if SCOREBOARD_MODE not in {"category_total", "daily_category"}:
     raise ValueError(f"unsupported SCOREBOARD_MODE: {SCOREBOARD_MODE}")
+if KAFKA_MAX_OFFSETS_PER_TRIGGER <= 0:
+    raise ValueError("KAFKA_MAX_OFFSETS_PER_TRIGGER must be greater than zero")
 SCHEMA_FILE = ROOT / "jobs" / "schema.sql"
 ALERT_SECONDS = float(os.environ.get("FRESHNESS_LIMIT_SECONDS", "30"))
 QUERY_KEY = hashlib.sha256(CHECKPOINT.encode()).hexdigest()[:24]
@@ -204,6 +207,7 @@ def process_batch(batch_df, batch_id):
     oldest_source_name, oldest_modification = min(source_files, key=lambda x: x[1])
     oldest_landed = oldest_modification.astimezone(timezone.utc) if oldest_modification.tzinfo else oldest_modification.replace(tzinfo=timezone.utc)
 
+    alert_to_send = None
     with pg_connect() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM kloudkart.ingest_batches WHERE batch_key=%s", (batch_key,))
@@ -259,6 +263,19 @@ def process_batch(batch_df, batch_id):
                 )
                 INSERT INTO inserted_events SELECT category, event_type, event_time FROM ins
             """)
+            cur.execute("""
+                INSERT INTO kloudkart.event_id_conflicts
+                    (event_id, accepted_payload_hash, incoming_payload_hash,
+                     source_file, source_row_number)
+                SELECT DISTINCT s.event_id, accepted.payload_hash, s.payload_hash,
+                       s.source_file, s.source_row_number
+                FROM stage_events s
+                JOIN kloudkart.raw_events accepted USING (event_id)
+                WHERE s.payload_hash <> accepted.payload_hash
+                ON CONFLICT (event_id, incoming_payload_hash,
+                             source_file, source_row_number) DO NOTHING
+            """)
+            payload_conflicts = cur.rowcount
             if SCOREBOARD_MODE == "daily_category":
                 cur.execute("""
                     INSERT INTO kloudkart.category_scoreboard_daily_v2
@@ -296,22 +313,23 @@ def process_batch(batch_df, batch_id):
             cur.execute("""
                 INSERT INTO kloudkart.ingest_batches
                     (batch_key, source_file, source_landed_at, input_rows,
-                     valid_rows, quarantined_rows, duplicate_rows, latency_seconds)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                     valid_rows, quarantined_rows, duplicate_rows, inserted_rows,
+                     latency_seconds)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
             """, (batch_key, ",".join(n for n, _ in source_files), oldest_landed,
-                  input_rows, len(good), len(bad), duplicate_rows, latency))
+                  input_rows, len(good), len(bad), duplicate_rows, inserted, latency))
             cur.execute("SELECT alert_active FROM kloudkart.pipeline_health WHERE singleton_id=1")
             prior = cur.fetchone()
             was_active = prior[0] if prior else False
             is_active = latency > ALERT_SECONDS
             if is_active != was_active:
-                send_alert(is_active, latency, oldest_source_name)
+                alert_to_send = (is_active, latency, oldest_source_name)
             cur.execute("""
                 INSERT INTO kloudkart.pipeline_health
                     (singleton_id,last_landed_at,last_queryable_at,last_latency_seconds,
-                     alert_active,alert_changed_at,last_error)
+                     alert_active,alert_changed_at)
                 VALUES (1,%s,clock_timestamp(),%s,%s,
-                        CASE WHEN %s THEN clock_timestamp() ELSE NULL END,NULL)
+                        CASE WHEN %s THEN clock_timestamp() ELSE NULL END)
                 ON CONFLICT (singleton_id) DO UPDATE SET
                     last_landed_at=EXCLUDED.last_landed_at,
                     last_queryable_at=EXCLUDED.last_queryable_at,
@@ -319,11 +337,20 @@ def process_batch(batch_df, batch_id):
                     alert_active=EXCLUDED.alert_active,
                     alert_changed_at=CASE WHEN kloudkart.pipeline_health.alert_active
                         IS DISTINCT FROM EXCLUDED.alert_active THEN clock_timestamp()
-                        ELSE kloudkart.pipeline_health.alert_changed_at END,
-                    last_error=NULL
+                        ELSE kloudkart.pipeline_health.alert_changed_at END
             """, (oldest_landed, latency, is_active, is_active != was_active))
+    if alert_to_send is not None:
+        try:
+            send_alert(*alert_to_send)
+        except Exception as exc:
+            print(
+                "FRESHNESS_ALERT_DELIVERY_ERROR "
+                f"error_type={type(exc).__name__}; database transaction committed",
+                flush=True,
+            )
     print(f"batch={batch_id} files={len(source_files)} input={input_rows} valid={len(good)} "
           f"quarantined={len(bad)} inserted={inserted} duplicate={duplicate_rows} "
+          f"payload_conflicts={payload_conflicts} "
           f"landed_to_queryable_seconds={latency:.3f}", flush=True)
 
 
@@ -345,6 +372,26 @@ def process_kafka_batch(batch_df, batch_id):
         col("value").alias("content"),
     )
     process_batch(adapted, batch_id)
+
+
+def check_initial_folder_start():
+    """Require explicit opt-in before replaying a populated folder fresh."""
+    if STREAM_SOURCE != "folder":
+        return
+    checkpoint_metadata = Path(CHECKPOINT) / "metadata"
+    if checkpoint_metadata.is_file():
+        return
+
+    existing_file = next(Path(LANDING).glob("events_*.csv"), None)
+    allow_replay = os.environ.get("ALLOW_INITIAL_REPLAY", "0") == "1"
+    if existing_file is not None and not allow_replay:
+        raise RuntimeError(
+            f"refusing empty checkpoint for populated folder {LANDING}; "
+            "preserve the matching checkpoint or set ALLOW_INITIAL_REPLAY=1 "
+            "for an intentional historical replay"
+        )
+
+
 def main():
     lock_conn = pg_connect()
     lock_conn.autocommit = True
@@ -356,6 +403,7 @@ def main():
         lock_conn.close()
         raise RuntimeError("another shopper activity streaming driver holds the PostgreSQL lock")
     try:
+        check_initial_folder_start()
         with pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
@@ -368,6 +416,7 @@ def main():
                       .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP)
                       .option("subscribe", KAFKA_TOPIC)
                       .option("startingOffsets", os.environ.get("KAFKA_STARTING_OFFSETS", "earliest"))
+                      .option("maxOffsetsPerTrigger", KAFKA_MAX_OFFSETS_PER_TRIGGER)
                       .option("includeHeaders", "true")
                       .load())
             foreach_batch = process_kafka_batch

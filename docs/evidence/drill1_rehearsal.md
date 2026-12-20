@@ -11,6 +11,15 @@
 - Removed the temporary trigger and function. PostgreSQL showed no active raw insert. Before restart, the batch ledger and raw table were unchanged from the pre-attempt values: 147,596 input, 145,867 valid, 1,729 quarantined, 4,695 duplicate, 141,172 raw.
 - Restarted using docker compose exec -d spark spark-submit /opt/kloudkart/jobs/shopper_activity.py with the same checkpoint. Batch 124 was retried and committed at 14:12:13.
 
+The original hand-entered trigger DDL was not retained, so this evidence does not claim the following files reproduce the historical SQL byte for byte. For a repeatable equivalent rehearsal, apply `jobs/drill1_pause_trigger.sql`, stop the Spark driver after PostgreSQL shows its raw insert waiting on `PgSleep`, and immediately remove the delay with `jobs/drill1_remove_pause_trigger.sql`. The trigger pauses each raw_events insert statement for 90 seconds. Example PowerShell commands:
+
+```powershell
+Get-Content -Raw jobs/drill1_pause_trigger.sql | docker compose exec -T db psql -U kloudkart -d kloudkart
+Get-Content -Raw jobs/drill1_remove_pause_trigger.sql | docker compose exec -T db psql -U kloudkart -d kloudkart
+```
+
+Always run the removal command after the rehearsal, including after an unsuccessful attempt. Do not leave the trigger installed during ordinary ingestion.
+
 ## Reconciliation
 
 The retry batch records 3,908 input rows: 3,870 valid, 38 quarantined and 47 duplicate identities. The valid rows divide into 3,823 newly inserted raw events and 47 duplicates. No row was lost from the feed manifest.

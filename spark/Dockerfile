@@ -9,7 +9,7 @@
 # the base image tag, change SPARK_VERSION and re-check the kafka-clients and
 # commons-pool2 versions in that release's spark-sql-kafka POM.
 
-FROM apache/spark:4.1.3-scala2.13-java17-python3-ubuntu
+FROM spark:4.1.3-scala2.13-java17-python3-ubuntu@sha256:b4fe2efb05df81a8a3a9cb28664da662a3b4f418bfc091ed3636857786af5949
 
 ARG SPARK_VERSION=4.1.3
 ARG MAVEN=https://repo1.maven.org/maven2

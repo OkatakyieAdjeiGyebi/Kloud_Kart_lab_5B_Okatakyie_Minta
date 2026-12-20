@@ -21,7 +21,7 @@ event_id is supplied explicitly by the feed and is stable for exact replay. Post
 
 ## Consequences and risks
 
-Yes, exact re-upload is safe for raw rows and scoreboard counts. This conclusion depends on event_id being globally unique for one logical event. If a repeated event_id arrives with different content, the current job retains the first stored version and does not separately report the conflict. A future change should add a durable payload-conflict quarantine before production use. Hash collisions are not expected for SHA-256 but identity quality remains a source contract.
+Exact re-upload is safe for raw rows and scoreboard counts. This conclusion depends on `event_id` being globally unique for one logical event. When the same ID arrives with a different raw payload hash, the first stored event remains canonical and the incoming conflict is recorded in `kloudkart.event_id_conflicts` with both hashes and source-file/row provenance. The conflict does not increment scoreboards. Operators must review the conflict table; an ID conflict is not silently treated as an exact duplicate. Hash collisions are not expected for SHA-256, but identity quality remains a source contract.
 
 ## Evidence
 
@@ -29,4 +29,4 @@ The supplied re-upload copied already-landed CSV files under new names. The data
 
 ## Revisit when
 
-Revisit if the web team changes event_id generation, if valid corrections reuse event IDs, or if independent producers can issue overlapping IDs. Require a producer contract and collision test before changing the key.
+Revisit if the web team changes event_id generation, if valid corrections reuse event IDs, or if independent producers can issue overlapping IDs. Require a producer contract and review the observed conflict counts before changing the key.

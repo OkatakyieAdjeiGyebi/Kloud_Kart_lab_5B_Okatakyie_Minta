@@ -5,7 +5,9 @@
 1. Keep `.env` local. Never paste its values into commands, evidence or reports.
 2. Start the supplied services: `docker compose up -d --build`.
 3. Check containers with `docker compose ps`. PostgreSQL must be healthy and Spark must be up.
-4. Create a clean normal-feed folder: `New-Item -ItemType Directory -Force .\landing\live`.
+4. Create a clean normal-feed folder:
+   - PowerShell: `New-Item -ItemType Directory -Force .\landing\live`
+   - Bash: `mkdir -p ./landing/live`
 5. Start exactly one stream in an attached terminal, using the daily aggregation state and its matching live-feed folder:
    `docker compose exec -it -e LANDING_DIR=/opt/kloudkart/landing/live -e STREAM_CHECKPOINT_NAME=shopper_activity_live -e SCOREBOARD_MODE=daily_category spark spark-submit /opt/kloudkart/jobs/shopper_activity.py`
 6. Start the feed in another terminal with a unique cohort name:
@@ -15,6 +17,8 @@
 The job takes a PostgreSQL advisory lock at startup and exits if another shopper activity driver is already running. Do not bypass that check or start two jobs against one checkpoint. Confirm a previous driver has exited before restarting.
 
 Daily mode maintains both `category_scoreboard_daily_v2` and the lifetime `category_scoreboard`. The daily key uses the event date in `Africa/Accra`. Keep the `shopper_activity_live` checkpoint paired with `landing/live` for this normal-feed query. The separate `shopper_activity_drill2` checkpoint and `landing/drill2` folder are reserved for the Drill 2 rehearsal.
+
+Run Python jobs that import PySpark with `spark-submit` inside the Spark container. Plain host Python or `docker compose exec spark python3 ...` does not include the container's PySpark runtime.
 
 ## Stop
 
@@ -71,7 +75,7 @@ A self-run Drill 1 rehearsal completed on 2026-12-18. A 90-second PostgreSQL pau
 1. Stop the feed and Spark job; wait until the last in-flight database transaction commits.
 2. Preserve the old checkpoint. Use a new checkpoint for incompatible changed state; do not restore incompatible state.
 3. In one PostgreSQL transaction, build the new scoreboard from durable `raw_events` history using the required aggregation. Validate against an independent `GROUP BY` over raw events.
-4. Start the changed query with its matching checkpoint and feed folder. Historical replays can trigger freshness alerts; `event_id` uniqueness prevents duplicate raw rows.
+4. Start the changed query with its matching checkpoint and feed folder. If the folder already contains CSV files and the checkpoint is new, explicitly set `ALLOW_INITIAL_REPLAY=1` to acknowledge the historical replay. Historical replays can trigger freshness alerts; `event_id` uniqueness prevents duplicate raw rows.
 5. Reconcile files that landed during the pause, raw events, and both scoreboards. Compare old and new results before switching analysts.
 6. Keep the old checkpoint and scoreboard for rollback until the new query is validated and accepted.
 
