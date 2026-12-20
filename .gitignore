@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+# Local credentials and generated runtime data
+checkpoints/
+landing/*.csv
+landing/.*.partial
+*_truth.json
+__pycache__/
+*.py[cod]
